@@ -1,5 +1,5 @@
 name: astrbot_plugin_keyword_reply
-author: circleawa
+author: circleqwq
 version: "1.0.0"
 desc: 在 AstrBot 后台自定义「用户输入什么 → 机器人回什么」。规则在 WebUI 里逐条填写，命中后直接回复预设内容，不经过大模型。
 display_name: 关键词回复
