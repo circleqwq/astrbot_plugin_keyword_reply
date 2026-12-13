@@ -1,0 +1,80 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用关键词回复",
+    "hint": "关掉后本插件完全不响应，交给 AI 正常处理",
+    "default": true
+  },
+  "rules": {
+    "type": "list",
+    "description": "回复规则",
+    "hint": "点「添加更多」新增一条，格式：触发词=>回复内容。例如 /1=>你好呀。回复里想换行就写 \\n",
+    "default": [
+      "/1=>你好，我是洛天依，有什么可以帮你的吗？",
+      "/2=>今天也要开开心心的！",
+      "/菜单=>可用指令：\\n/1 打招呼\\n/2 鼓励"
+    ]
+  },
+  "match_mode": {
+    "type": "string",
+    "description": "匹配方式",
+    "hint": "完全一致要求整条消息和触发词一模一样；开头匹配只要以触发词开头就命中",
+    "default": "exact",
+    "options": [
+      "exact",
+      "prefix",
+      "contains",
+      "regex"
+    ],
+    "labels": [
+      "完全一致",
+      "开头匹配",
+      "包含即可",
+      "正则表达式"
+    ],
+    "subtitles": [
+      "消息内容与触发词完全相同才回复",
+      "消息以触发词开头就回复，可带后续内容",
+      "消息中包含触发词就回复",
+      "触发词按正则表达式解释，适合复杂规则"
+    ]
+  },
+  "ignore_case": {
+    "type": "bool",
+    "description": "忽略英文大小写",
+    "default": true
+  },
+  "reply_target": {
+    "type": "string",
+    "description": "回复方式",
+    "default": "plain",
+    "options": [
+      "plain",
+      "quote",
+      "at_sender"
+    ],
+    "labels": [
+      "普通回复",
+      "引用回复",
+      "@ 对方"
+    ]
+  },
+  "cooldown": {
+    "type": "int",
+    "description": "同一用户冷却时间（秒）",
+    "hint": "0 表示不限制。防止有人刷屏触发",
+    "default": 0
+  },
+  "stop_propagation": {
+    "type": "bool",
+    "description": "命中后不再交给 AI",
+    "hint": "开启后命中规则的消息不会再去请求大模型，省 token。关掉则 AI 也会跟着回一次",
+    "default": true
+  },
+  "debug_log": {
+    "type": "bool",
+    "description": "输出调试日志",
+    "hint": "排查「为什么不回复」时打开，日志里会打印收到的原文和匹配结果",
+    "default": false
+  }
+}
