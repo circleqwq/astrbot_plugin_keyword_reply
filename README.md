@@ -1,6 +1,7 @@
 # astrbot_plugin_keyword_reply
 
 > 在 AstrBot 后台自定义「用户输入什么 → 机器人回什么」。零 token、零延迟。
+> 
 > 本插件使用了AI编写
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.16-blue)](https://astrbot.app)
