@@ -4,7 +4,7 @@ version: "1.0.0"
 desc: 在 AstrBot 后台自定义「用户输入什么 → 机器人回什么」。规则在 WebUI 里逐条填写，命中后直接回复预设内容，不经过大模型。
 display_name: 关键词回复
 short_desc: 后台自定义「输入什么 → 回什么」，零 token 零延迟
-repo: https://github.com/circleawa/astrbot_plugin_keyword_reply
+repo: https://github.com/circleqwq/astrbot_plugin_keyword_reply
 category: utility
 tags:
   - keyword
