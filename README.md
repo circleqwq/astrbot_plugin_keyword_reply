@@ -136,6 +136,10 @@ python -m unittest discover -s tests -v
 
 测试覆盖规则解析、分隔符优先级、转义、唤醒前缀归一化、四种匹配模式、配置缓存、正则异常、冷却、事件截断、引用 / @ 回复与平台降级。
 
+## 更新日志
+
+详见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## License
 
 MIT
