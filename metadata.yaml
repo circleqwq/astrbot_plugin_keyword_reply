@@ -1,9 +1,9 @@
 name: astrbot_plugin_keyword_reply
 author: circleqwq
-version: "1.0.0"
-desc: 在 AstrBot 后台自定义「用户输入什么 → 机器人回什么」。规则在 WebUI 里逐条填写，命中后直接回复预设内容，不经过大模型。
+version: "1.1.0"
+desc: 在 AstrBot 后台配置「用户输入什么 → 机器人回什么」。命中规则后直接回复预设内容，默认跳过后续大模型处理。
 display_name: 关键词回复
-short_desc: 后台自定义「输入什么 → 回什么」，零 token 零延迟
+short_desc: 后台配置「输入什么 → 回什么」，默认不消耗大模型 token
 repo: https://github.com/circleqwq/astrbot_plugin_keyword_reply
 category: utility
 tags:
@@ -12,6 +12,7 @@ tags:
   - autoreply
   - 关键词
   - 自动回复
+# 普通回复适用于以下平台；引用 / @ 回复视适配器能力自动降级，详见 README。
 support_platforms:
   - aiocqhttp
   - qq_official
@@ -22,6 +23,7 @@ support_platforms:
   - slack
   - kook
   - wecom
+  - wecom_ai_bot
   - satori
   - webchat
 astrbot_version: ">=4.16,<5"

@@ -2,13 +2,13 @@
   "enabled": {
     "type": "bool",
     "description": "启用关键词回复",
-    "hint": "关掉后本插件完全不响应，交给 AI 正常处理",
+    "hint": "关掉后本插件完全不响应，交给 AstrBot 正常处理",
     "default": true
   },
   "rules": {
     "type": "list",
     "description": "回复规则",
-    "hint": "点「添加更多」新增一条，格式：触发词=>回复内容。例如 /1=>你好呀。回复里想换行就写 \\n",
+    "hint": "每条格式：触发词=>回复内容。支持 =>、==>、＝>、＝＞、->、－>、→。回复里用 \\n 换行，写 \\\\n 显示字面量 \\n，写 \\\\ 表示反斜杠；以 # 开头的行是注释。",
     "default": [
       "/1=>你好，我是洛天依，有什么可以帮你的吗？",
       "/2=>今天也要开开心心的！",
@@ -18,7 +18,7 @@
   "match_mode": {
     "type": "string",
     "description": "匹配方式",
-    "hint": "完全一致要求整条消息和触发词一模一样；开头匹配只要以触发词开头就命中",
+    "hint": "完全一致、开头匹配、包含匹配会自动忽略 AstrBot 已配置的唤醒前缀；正则模式匹配 AstrBot 处理后的消息文本。正则请避免灾难性回溯，管理员需自行确保表达式性能。",
     "default": "exact",
     "options": [
       "exact",
@@ -36,17 +36,19 @@
       "消息内容与触发词完全相同才回复",
       "消息以触发词开头就回复，可带后续内容",
       "消息中包含触发词就回复",
-      "触发词按正则表达式解释，适合复杂规则"
+      "触发词按正则表达式解释；建议写 ^1$ 这类不含唤醒前缀的表达式"
     ]
   },
   "ignore_case": {
     "type": "bool",
     "description": "忽略英文大小写",
+    "hint": "使用 Unicode casefold 比较非正则规则；正则模式使用 re.IGNORECASE",
     "default": true
   },
   "reply_target": {
     "type": "string",
     "description": "回复方式",
+    "hint": "引用和 @ 依赖平台适配器能力；不支持时会自动降级为普通回复并记录一次警告。",
     "default": "plain",
     "options": [
       "plain",
@@ -57,24 +59,29 @@
       "普通回复",
       "引用回复",
       "@ 对方"
+    ],
+    "subtitles": [
+      "所有平台可用",
+      "引用原消息；aiocqhttp、telegram、discord、satori 可用",
+      "在消息中 @ 发送者；aiocqhttp、discord、lark、satori、wecom_ai_bot 可用"
     ]
   },
   "cooldown": {
     "type": "int",
     "description": "同一用户冷却时间（秒）",
-    "hint": "0 表示不限制。防止有人刷屏触发",
+    "hint": "按会话 + 用户计算，0 表示不限制；用于防止刷屏触发。冷却期间同一用户命中任何规则都会被跳过。",
     "default": 0
   },
   "stop_propagation": {
     "type": "bool",
-    "description": "命中后不再交给 AI",
-    "hint": "开启后命中规则的消息不会再去请求大模型，省 token。关掉则 AI 也会跟着回一次",
+    "description": "命中后不再交给后续处理器",
+    "hint": "开启后命中规则的消息不会再去请求大模型，省 token。关掉则后续流程（包括 AI）也会继续处理。",
     "default": true
   },
   "debug_log": {
     "type": "bool",
     "description": "输出调试日志",
-    "hint": "排查「为什么不回复」时打开，日志里会打印收到的原文和匹配结果",
+    "hint": "排查问题时打开。日志会打印收到的原文、规则数量和命中/冷却结果，请注意消息隐私。",
     "default": false
   }
 }

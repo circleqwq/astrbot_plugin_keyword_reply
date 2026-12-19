@@ -1,52 +1,150 @@
 # -*- coding: utf-8 -*-
-"""关键词自动回复插件
+"""关键词自动回复插件。
 
 在 WebUI「插件 → 关键词回复 → 配置」里填写规则，格式：
 
     /1=>你好呀
-    /菜单=>可用指令：\\n/1 打招呼
+    /菜单=>可用指令：\n/1 打招呼
 
-命中的消息直接回复预设内容，默认不再交给大模型处理。
+命中的消息直接回复预设内容，默认不再交给后续处理器。
 """
+
+from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
+from typing import Iterable, Optional, Pattern, Sequence
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Plain, Reply
 from astrbot.api.star import Context, Star
 
-# 支持这几种分隔符，用户用中文输入法打错了也能识别
-SEPARATORS = ("=>", "＝>", "=>", "==>", "->", "→")
+# 按“最长优先、同位置最先出现优先”匹配分隔符。
+SEPARATORS = ("==>", "=>", "＝>", "＝＞", "->", "－>", "→")
+_SEPARATOR_RE = re.compile(
+    "|".join(re.escape(sep) for sep in sorted(set(SEPARATORS), key=len, reverse=True))
+)
+
+# 仅在拿不到 AstrBot 配置时兜底，正常情况下以 AstrBot 的 wake_prefix 为准。
+_DEFAULT_WAKE_PREFIXES = ("/", "!", "！", "／")
+_MATCH_MODES = frozenset({"exact", "prefix", "contains", "regex"})
+_REPLY_TARGETS = frozenset({"plain", "quote", "at_sender"})
+
+# 依据 AstrBot v4.16 适配器实现整理的已确认支持范围；其他平台自动降级为普通回复。
+_REPLY_SUPPORTED_PLATFORMS = frozenset({"aiocqhttp", "discord", "telegram", "satori"})
+_AT_SUPPORTED_PLATFORMS = frozenset(
+    {"aiocqhttp", "discord", "lark", "satori", "wecom_ai_bot"}
+)
+
+
+@dataclass(frozen=True)
+class _Rule:
+    key: str
+    reply: str
+    regex: Optional[Pattern] = None
+
+
+def _decode_reply(raw: str) -> str:
+    """解析回复中的转义：\\n -> 换行，\\\\ -> 单个反斜杠。"""
+    out = []
+    i = 0
+    while i < len(raw):
+        if raw[i] == "\\" and i + 1 < len(raw):
+            nxt = raw[i + 1]
+            if nxt == "n":
+                out.append("\n")
+                i += 2
+                continue
+            if nxt == "\\":
+                out.append("\\")
+                i += 2
+                continue
+        out.append(raw[i])
+        i += 1
+    return "".join(out)
 
 
 def parse_rule(raw: str):
-    """把一行配置拆成 (触发词, 回复内容)。拆不出来返回 None。"""
+    """把一行配置拆成 (触发词, 回复内容)。无效规则返回 None。"""
     if not isinstance(raw, str):
         return None
     line = raw.strip()
     if not line or line.startswith("#"):
         return None
 
-    for sep in SEPARATORS:
-        if sep in line:
-            key, _, reply = line.partition(sep)
-            key = key.strip()
-            if not key:
-                return None
-            # 允许用户用 \n 表示换行（配置框里没法直接敲回车）
-            reply = reply.replace("\\n", "\n").strip()
-            return key, reply
+    match = _SEPARATOR_RE.search(line)
+    if match is None:
+        return None
 
-    return None
+    key = line[: match.start()].strip()
+    raw_reply = line[match.end() :].strip()
+    if not key or not raw_reply:
+        return None
+
+    reply = _decode_reply(raw_reply)
+    if not reply.strip():
+        return None
+    return key, reply
+
+
+def _as_bool(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on", "开", "是"}:
+            return True
+        if normalized in {"0", "false", "no", "off", "关", "否"}:
+            return False
+    return default
+
+
+def _cooldown_seconds(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, seconds)
+
+
+def _strip_one_wake_prefix(text: str, wake_prefixes: Sequence[str]) -> str:
+    for prefix in wake_prefixes:
+        if prefix and text.startswith(prefix):
+            return text[len(prefix) :].strip()
+    return text
+
+
+def _normalize_forms(text: str, wake_prefixes: Sequence[str]) -> tuple[str, ...]:
+    """返回原文，以及去掉一个已配置唤醒前缀后的形式。"""
+    if not isinstance(text, str):
+        return ()
+    text = text.strip()
+    if not text:
+        return ()
+
+    forms = [text]
+    stripped = _strip_one_wake_prefix(text, wake_prefixes)
+    if stripped and stripped not in forms:
+        forms.append(stripped)
+    return tuple(forms)
 
 
 class KeywordReplyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
-        self._cooldown: dict = {}
+        self._cooldown: dict[str, float] = {}
+        self._rule_signature = None
+        self._cached_rules: tuple[_Rule, ...] = ()
+        self._cached_mode = "exact"
+        self._cached_ignore_case = True
+        self._warned_fallbacks: set[tuple[str, str]] = set()
 
     # ---------- 配置读取 ----------
 
@@ -59,116 +157,275 @@ class KeywordReplyPlugin(Star):
         return default if value is None else value
 
     def _load_rules(self):
+        """读取配置并缓存解析结果；配置变更时自动重建。"""
         raw_rules = self._cfg("rules", [])
-        rules = []
+        invalid_container = False
         if isinstance(raw_rules, str):
-            raw_rules = raw_rules.split("\n")
+            lines = raw_rules.splitlines()
+        elif isinstance(raw_rules, (list, tuple)):
+            lines = list(raw_rules)
+        else:
+            lines = []
+            invalid_container = raw_rules not in (None, [])
 
-        for item in raw_rules:
+        raw_mode = self._cfg("match_mode", "exact")
+        mode = str(raw_mode).strip().lower() if raw_mode is not None else "exact"
+        invalid_mode = mode not in _MATCH_MODES
+        effective_mode = "exact" if invalid_mode else mode
+        ignore_case = _as_bool(self._cfg("ignore_case", True), True)
+
+        signature = (
+            tuple(
+                item if isinstance(item, str) else f"<invalid:{type(item).__name__}:{item!r}>"
+                for item in lines
+            ),
+            effective_mode,
+            ignore_case,
+            invalid_mode,
+            invalid_container,
+        )
+        if signature == self._rule_signature:
+            return self._cached_rules, self._cached_mode, self._cached_ignore_case
+
+        if invalid_container:
+            logger.warning("[关键词回复] rules 配置不是列表或字符串，已忽略")
+        if invalid_mode:
+            logger.warning(
+                f"[关键词回复] 未知匹配方式 {raw_mode!r}，已回退为完全一致"
+            )
+
+        flags = re.IGNORECASE if ignore_case else 0
+        compiled_rules: list[_Rule] = []
+        for index, item in enumerate(lines, start=1):
+            if not isinstance(item, str):
+                logger.warning(f"[关键词回复] 第 {index} 条规则不是字符串，已跳过")
+                continue
+
             parsed = parse_rule(item)
-            if parsed:
-                rules.append(parsed)
-            elif isinstance(item, str) and item.strip():
-                logger.warning(f"[关键词回复] 规则格式不对，已跳过：{item!r}")
+            if parsed is None:
+                stripped = item.strip()
+                if stripped and not stripped.startswith("#"):
+                    logger.warning(
+                        f"[关键词回复] 第 {index} 条规则格式错误或回复为空，已跳过"
+                    )
+                continue
 
-        return rules
+            key, reply = parsed
+            if effective_mode == "regex":
+                try:
+                    pattern = re.compile(key, flags)
+                except re.error as exc:
+                    logger.warning(
+                        f"[关键词回复] 第 {index} 条正则无效（{exc}），已跳过"
+                    )
+                    continue
+                compiled_rules.append(_Rule(key=key, reply=reply, regex=pattern))
+            else:
+                compiled_rules.append(_Rule(key=key, reply=reply))
 
-    # ---------- 匹配 ----------
+        self._rule_signature = signature
+        self._cached_rules = tuple(compiled_rules)
+        self._cached_mode = effective_mode
+        self._cached_ignore_case = ignore_case
+        return self._cached_rules, self._cached_mode, self._cached_ignore_case
+
+    # ---------- 唤醒前缀与匹配 ----------
+
+    def _event_wake_prefixes(self, event: AstrMessageEvent) -> tuple[str, ...]:
+        raw_prefixes = None
+        config_found = False
+        try:
+            umo = getattr(event, "unified_msg_origin", None)
+            effective_config = self.context.get_config(umo=umo)
+            if effective_config is not None and hasattr(effective_config, "get"):
+                config_found = True
+                raw_prefixes = effective_config.get("wake_prefix")
+        except Exception:
+            config_found = False
+
+        prefixes: list[str] = []
+        if isinstance(raw_prefixes, str):
+            if raw_prefixes:
+                prefixes.append(raw_prefixes)
+        elif isinstance(raw_prefixes, (list, tuple, set)):
+            prefixes.extend(
+                item for item in raw_prefixes if isinstance(item, str) and item
+            )
+
+        # AstrBot 4.30+ 会记录已消费的前缀；v4.16 没有该字段，因此只作为补充。
+        try:
+            consumed = event.get_extra("_consumed_wake_prefix")
+        except Exception:
+            consumed = None
+        if isinstance(consumed, str) and consumed:
+            prefixes.append(consumed)
+
+        if (not config_found or raw_prefixes is None) and not prefixes:
+            prefixes.extend(_DEFAULT_WAKE_PREFIXES)
+
+        return tuple(sorted(set(prefixes), key=lambda item: (-len(item), item)))
 
     @staticmethod
-    def _candidates(text: str):
-        """同时尝试原文和去掉唤醒前缀后的文本，避免前缀设置不同导致匹配不上。"""
-        text = (text or "").strip()
-        if not text:
-            return []
-        forms = [text]
-        stripped = re.sub(r"^[/!！／]+", "", text).strip()
-        if stripped and stripped != text:
-            forms.append(stripped)
-        return forms
-
-    def _match_one(self, text: str, key: str, mode: str, ignore_case: bool) -> bool:
+    def _match_one(
+        text_forms: Sequence[str],
+        rule: _Rule,
+        mode: str,
+        ignore_case: bool,
+        wake_prefixes: Sequence[str],
+    ) -> bool:
         if mode == "regex":
-            flags = re.IGNORECASE if ignore_case else 0
-            try:
-                return re.search(key, text, flags) is not None
-            except re.error as exc:
-                logger.warning(f"[关键词回复] 正则写错了 {key!r}：{exc}")
-                return False
+            return bool(
+                rule.regex is not None
+                and any(rule.regex.search(form) for form in text_forms)
+            )
 
-        a, b = (text.lower(), key.lower()) if ignore_case else (text, key)
+        key_forms = _normalize_forms(rule.key, wake_prefixes)
+        if not key_forms:
+            return False
+
+        if ignore_case:
+            text_forms = tuple(form.casefold() for form in text_forms)
+            key_forms = tuple(form.casefold() for form in key_forms)
+
         if mode == "prefix":
-            return a.startswith(b)
+            return any(
+                text.startswith(key) for text in text_forms for key in key_forms
+            )
         if mode == "contains":
-            return b in a
-        return a == b  # exact
+            return any(key in text for text in text_forms for key in key_forms)
+        return any(text == key for text in text_forms for key in key_forms)
 
-    def _find_reply(self, text: str, rules, mode: str, ignore_case: bool):
-        for key, reply in rules:
-            for form in self._candidates(text):
-                if self._match_one(form, key, mode, ignore_case):
-                    return reply
+    def _find_reply(
+        self,
+        text: str,
+        rules: Iterable[_Rule],
+        mode: str,
+        ignore_case: bool,
+        wake_prefixes: Sequence[str],
+    ):
+        text_forms = _normalize_forms(text, wake_prefixes)
+        if not text_forms:
+            return None
+        for rule in rules:
+            if self._match_one(text_forms, rule, mode, ignore_case, wake_prefixes):
+                return rule.reply
         return None
 
     # ---------- 冷却 ----------
 
     def _in_cooldown(self, umo: str, sender: str, seconds: int) -> bool:
         if seconds <= 0:
+            if self._cooldown:
+                self._cooldown.clear()
             return False
-        now = time.time()
+
+        now = time.monotonic()
         cache_key = f"{umo}|{sender}"
-        last = self._cooldown.get(cache_key, 0)
-        if now - last < seconds:
+        last = self._cooldown.get(cache_key)
+        if last is not None and now - last < seconds:
             return True
+
         self._cooldown[cache_key] = now
-        # 顺手清理过期记录，防止长期运行后字典膨胀
         if len(self._cooldown) > 2000:
-            alive = {k: v for k, v in self._cooldown.items() if now - v < seconds}
-            self._cooldown = alive
+            self._cooldown = {
+                key: value
+                for key, value in self._cooldown.items()
+                if now - value < seconds
+            }
         return False
+
+    # ---------- 回复方式 ----------
+
+    @staticmethod
+    def _platform_name(event: AstrMessageEvent) -> str:
+        try:
+            return str(event.get_platform_name() or "").strip().lower()
+        except Exception:
+            return ""
+
+    def _warn_target_fallback(self, platform: str, target: str) -> None:
+        marker = (platform or "unknown", target)
+        if marker in self._warned_fallbacks:
+            return
+        self._warned_fallbacks.add(marker)
+        logger.warning(
+            f"[关键词回复] 平台 {platform or 'unknown'} 不支持 {target!r} 回复，已自动降级为普通回复"
+        )
+
+    def _resolve_reply_target(self, event: AstrMessageEvent, target) -> str:
+        normalized = str(target or "plain").strip().lower()
+        if normalized not in _REPLY_TARGETS:
+            self._warn_target_fallback(self._platform_name(event), normalized)
+            return "plain"
+        if normalized == "plain":
+            return "plain"
+
+        platform = self._platform_name(event)
+        if normalized == "quote":
+            message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
+            if platform in _REPLY_SUPPORTED_PLATFORMS and message_id not in (None, ""):
+                return "quote"
+            self._warn_target_fallback(platform, "quote")
+            return "plain"
+
+        sender_id = event.get_sender_id()
+        if platform in _AT_SUPPORTED_PLATFORMS and sender_id not in (None, ""):
+            return "at_sender"
+        self._warn_target_fallback(platform, "at_sender")
+        return "plain"
 
     # ---------- 事件处理 ----------
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_all_message(self, event: AstrMessageEvent):
-        if not self._cfg("enabled", True):
+        if not _as_bool(self._cfg("enabled", True), True):
             return
 
         text = (event.message_str or "").strip()
         if not text:
             return
 
-        rules = self._load_rules()
+        rules, mode, ignore_case = self._load_rules()
         if not rules:
             return
 
-        mode = self._cfg("match_mode", "exact")
-        ignore_case = bool(self._cfg("ignore_case", True))
+        wake_prefixes = self._event_wake_prefixes(event)
+        debug_log = _as_bool(self._cfg("debug_log", False), False)
+        if debug_log:
+            logger.info(
+                f"[关键词回复] 收到：{text!r}，规则 {len(rules)} 条，模式 {mode}"
+            )
 
-        if self._cfg("debug_log", False):
-            logger.info(f"[关键词回复] 收到：{text!r}，规则 {len(rules)} 条，模式 {mode}")
-
-        reply = self._find_reply(text, rules, mode, ignore_case)
+        reply = self._find_reply(text, rules, mode, ignore_case, wake_prefixes)
         if reply is None:
+            if debug_log:
+                logger.info("[关键词回复] 未命中任何规则")
             return
 
-        cooldown = int(self._cfg("cooldown", 0) or 0)
-        if self._in_cooldown(event.unified_msg_origin, event.get_sender_id(), cooldown):
-            if self._cfg("debug_log", False):
+        cooldown = _cooldown_seconds(self._cfg("cooldown", 0))
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        sender_id = event.get_sender_id()
+        sender = "" if sender_id is None else str(sender_id)
+        if self._in_cooldown(umo, sender, cooldown):
+            if debug_log:
                 logger.info("[关键词回复] 命中但处于冷却中，已跳过")
             return
 
-        if self._cfg("stop_propagation", True):
-            event.stop_event()  # 命中后不再交给后面的 AI 处理
+        if _as_bool(self._cfg("stop_propagation", True), True):
+            event.stop_event()
 
-        target = self._cfg("reply_target", "plain")
+        target = self._resolve_reply_target(event, self._cfg("reply_target", "plain"))
         if target == "at_sender":
-            yield event.chain_result([At(qq=event.get_sender_id()), Plain(" " + reply)])
+            yield event.chain_result([At(qq=sender_id), Plain(" " + reply)])
         elif target == "quote":
-            yield event.chain_result([Reply(id=event.message_obj.message_id), Plain(reply)])
+            message_id = event.message_obj.message_id
+            yield event.chain_result([Reply(id=message_id), Plain(reply)])
         else:
             yield event.plain_result(reply)
 
     async def terminate(self):
         self._cooldown.clear()
+        self._rule_signature = None
+        self._cached_rules = ()
+        self._warned_fallbacks.clear()
         logger.info("[关键词回复] 插件已卸载")
