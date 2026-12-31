@@ -31,6 +31,7 @@ _SEPARATOR_RE = re.compile(
 _DEFAULT_WAKE_PREFIXES = ("/", "!", "！", "／")
 _MATCH_MODES = frozenset({"exact", "prefix", "contains", "regex"})
 _REPLY_TARGETS = frozenset({"plain", "quote", "at_sender"})
+_COOLDOWN_MAX_ENTRIES = 2000
 
 # 依据 AstrBot v4.16 适配器实现整理的已确认支持范围；其他平台自动降级为普通回复。
 _REPLY_SUPPORTED_PLATFORMS = frozenset({"aiocqhttp", "discord", "telegram", "satori"})
@@ -176,7 +177,9 @@ class KeywordReplyPlugin(Star):
 
         signature = (
             tuple(
-                item if isinstance(item, str) else f"<invalid:{type(item).__name__}:{item!r}>"
+                item
+                if isinstance(item, str)
+                else f"<invalid:{type(item).__name__}:{item!r}>"
                 for item in lines
             ),
             effective_mode,
@@ -266,34 +269,71 @@ class KeywordReplyPlugin(Star):
         return tuple(sorted(set(prefixes), key=lambda item: (-len(item), item)))
 
     @staticmethod
-    def _match_one(
+    def _match_score(
         text_forms: Sequence[str],
         rule: _Rule,
         mode: str,
         ignore_case: bool,
         wake_prefixes: Sequence[str],
-    ) -> bool:
+    ) -> Optional[int]:
+        """返回匹配分数；分数越高代表规则越具体，未命中返回 None。
+
+        exact 和 regex 保持配置顺序优先。prefix/contains 使用最长触发词优先，
+        避免“你好”把“你好世界”提前吞掉。
+        """
         if mode == "regex":
-            return bool(
-                rule.regex is not None
+            return (
+                0
+                if rule.regex is not None
                 and any(rule.regex.search(form) for form in text_forms)
+                else None
             )
 
         key_forms = _normalize_forms(rule.key, wake_prefixes)
         if not key_forms:
-            return False
+            return None
 
         if ignore_case:
             text_forms = tuple(form.casefold() for form in text_forms)
             key_forms = tuple(form.casefold() for form in key_forms)
 
         if mode == "prefix":
-            return any(
-                text.startswith(key) for text in text_forms for key in key_forms
-            )
+            scores = [
+                len(key)
+                for text in text_forms
+                for key in key_forms
+                if text.startswith(key)
+            ]
+            return max(scores, default=None)
+
         if mode == "contains":
-            return any(key in text for text in text_forms for key in key_forms)
-        return any(text == key for text in text_forms for key in key_forms)
+            scores = [
+                len(key)
+                for text in text_forms
+                for key in key_forms
+                if key in text
+            ]
+            return max(scores, default=None)
+
+        return (
+            0
+            if any(text == key for text in text_forms for key in key_forms)
+            else None
+        )
+
+    @classmethod
+    def _match_one(
+        cls,
+        text_forms: Sequence[str],
+        rule: _Rule,
+        mode: str,
+        ignore_case: bool,
+        wake_prefixes: Sequence[str],
+    ) -> bool:
+        return (
+            cls._match_score(text_forms, rule, mode, ignore_case, wake_prefixes)
+            is not None
+        )
 
     def _find_reply(
         self,
@@ -306,12 +346,42 @@ class KeywordReplyPlugin(Star):
         text_forms = _normalize_forms(text, wake_prefixes)
         if not text_forms:
             return None
+
+        best_reply = None
+        best_score = None
         for rule in rules:
-            if self._match_one(text_forms, rule, mode, ignore_case, wake_prefixes):
-                return rule.reply
-        return None
+            score = self._match_score(
+                text_forms, rule, mode, ignore_case, wake_prefixes
+            )
+            if score is None:
+                continue
+
+            # exact/regex 的 score 恒为 0，因此自然保持配置顺序。
+            if best_score is None or score > best_score:
+                best_score = score
+                best_reply = rule.reply
+                if mode in {"exact", "regex"}:
+                    break
+        return best_reply
 
     # ---------- 冷却 ----------
+
+    def _trim_cooldown(self, now: float, seconds: int) -> None:
+        """清理过期记录，并把缓存硬限制在固定大小内。"""
+        if len(self._cooldown) <= _COOLDOWN_MAX_ENTRIES:
+            return
+
+        cutoff = now - seconds
+        active = [
+            (key, value)
+            for key, value in self._cooldown.items()
+            if value > cutoff
+        ]
+        if len(active) > _COOLDOWN_MAX_ENTRIES:
+            # 保留最近的记录，避免高并发时缓存无界增长。
+            active.sort(key=lambda item: item[1], reverse=True)
+            active = active[:_COOLDOWN_MAX_ENTRIES]
+        self._cooldown = dict(active)
 
     def _in_cooldown(self, umo: str, sender: str, seconds: int) -> bool:
         if seconds <= 0:
@@ -326,12 +396,7 @@ class KeywordReplyPlugin(Star):
             return True
 
         self._cooldown[cache_key] = now
-        if len(self._cooldown) > 2000:
-            self._cooldown = {
-                key: value
-                for key, value in self._cooldown.items()
-                if now - value < seconds
-            }
+        self._trim_cooldown(now, seconds)
         return False
 
     # ---------- 回复方式 ----------

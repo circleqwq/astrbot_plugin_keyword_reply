@@ -264,6 +264,33 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(plugin._find_reply("/帮助", rules, mode, ignore_case, prefixes), "需要帮助吗")
         self.assertIsNone(plugin._find_reply("帮", rules, mode, ignore_case, prefixes))
 
+    def test_longest_prefix_and_contains_match_wins(self):
+        prefix = make_plugin(
+            {
+                "rules": ["你好=>short", "你好世界=>long"],
+                "match_mode": "prefix",
+            }
+        )
+        rules, mode, ignore_case = self._rules(prefix)
+        self.assertEqual(
+            prefix._find_reply("你好世界呀", rules, mode, ignore_case, ()),
+            "long",
+        )
+
+        contains = make_plugin(
+            {
+                "rules": ["天气=>short", "今天的天气=>long"],
+                "match_mode": "contains",
+            }
+        )
+        rules, mode, ignore_case = self._rules(contains)
+        self.assertEqual(
+            contains._find_reply(
+                "请问今天的天气如何", rules, mode, ignore_case, ()
+            ),
+            "long",
+        )
+
     def test_ignore_case_uses_casefold(self):
         plugin = make_plugin({"rules": ["Straße=>ok"], "match_mode": "exact", "ignore_case": True})
         rules, mode, ignore_case = self._rules(plugin)
@@ -355,6 +382,15 @@ class CooldownTests(unittest.TestCase):
         plugin._cooldown["u|s"] = 123.0
         self.assertFalse(plugin._in_cooldown("u", "s", 0))
         self.assertEqual(plugin._cooldown, {})
+
+    def test_cooldown_cache_has_a_hard_limit(self):
+        plugin = make_plugin({"rules": ["1=>ok"]})
+        with patch.object(plugin_main.time, "monotonic", return_value=100.0):
+            for index in range(plugin_main._COOLDOWN_MAX_ENTRIES + 250):
+                plugin._in_cooldown("session", str(index), 3600)
+        self.assertLessEqual(
+            len(plugin._cooldown), plugin_main._COOLDOWN_MAX_ENTRIES
+        )
 
 
 class EventHandlerTests(unittest.TestCase):
