@@ -137,15 +137,106 @@ def _normalize_forms(text: str, wake_prefixes: Sequence[str]) -> tuple[str, ...]
 
 
 class KeywordReplyPlugin(Star):
-    def __init__(self, context: Context, config: AstrBotConfig):
+    def __init__(self, context: Context, config: AstrBotConfig, *, register_views=True):
         super().__init__(context)
         self.config = config
+        if register_views and hasattr(context, "register_web_api"):
+            for route, handler, methods in (
+                ("rules", self.page_rules, ["GET"]),
+                ("settings", self.page_save, ["POST"]),
+                ("preview", self.page_preview, ["POST"]),
+            ):
+                context.register_web_api(
+                    f"/astrbot_plugin_keyword_reply/{route}", handler, methods,
+                    "关键词回复管理",
+                )
         self._cooldown: dict[str, float] = {}
         self._rule_signature = None
         self._cached_rules: tuple[_Rule, ...] = ()
         self._cached_mode = "exact"
         self._cached_ignore_case = True
         self._warned_fallbacks: set[tuple[str, str]] = set()
+
+    def _page_settings(self):
+        defaults = {
+            "enabled": True, "rules": [], "match_mode": "exact",
+            "ignore_case": True, "reply_target": "plain", "cooldown": 0,
+            "stop_propagation": True, "debug_log": False,
+        }
+        return {key: self._cfg(key, value) for key, value in defaults.items()}
+
+    async def page_rules(self):
+        from astrbot.api.web import json_response
+        return json_response({"settings": self._page_settings()})
+
+    async def page_save(self):
+        from astrbot.api.web import error_response, json_response, request
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("配置格式错误", status_code=400)
+        settings = payload.get("settings")
+        if not self._valid_page_settings(settings):
+            return error_response("配置格式错误", status_code=400)
+        if payload.get("previous") != self._page_settings():
+            return error_response("配置已变更，请重新加载后再保存", status_code=409)
+        old = self._page_settings()
+        try:
+            for key, value in settings.items():
+                self.config[key] = value
+            self.config.save_config()
+        except Exception:
+            for key, value in old.items():
+                self.config[key] = value
+            logger.error("[关键词回复] 保存配置失败")
+            return error_response("保存失败，请检查日志", status_code=500)
+        return json_response({"settings": self._page_settings()})
+
+    @staticmethod
+    def _valid_page_settings(settings):
+        if not isinstance(settings, dict):
+            return False
+        bool_keys = ("enabled", "ignore_case", "stop_propagation", "debug_log")
+        keys = set(bool_keys) | {"rules", "match_mode", "reply_target", "cooldown"}
+        return (
+            set(settings) == keys
+            and all(isinstance(settings[key], bool) for key in bool_keys)
+            and isinstance(settings["rules"], list)
+            and all(isinstance(rule, str) for rule in settings["rules"])
+            and isinstance(settings["match_mode"], str)
+            and settings["match_mode"] in _MATCH_MODES
+            and isinstance(settings["reply_target"], str)
+            and settings["reply_target"] in _REPLY_TARGETS
+            and type(settings["cooldown"]) is int and settings["cooldown"] >= 0
+        )
+
+    async def page_preview(self):
+        from astrbot.api.web import error_response, json_response, request
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or not self._valid_page_settings(payload.get("settings")):
+            return error_response("配置格式错误", status_code=400)
+        if payload["settings"]["match_mode"] == "regex":
+            return error_response("正则预览可能阻塞服务，请使用非正则模式测试", status_code=400)
+        if not isinstance(payload.get("text"), str):
+            return error_response("请输入测试消息", status_code=400)
+        preview = KeywordReplyPlugin(self.context, payload["settings"], register_views=False)
+        rules, mode, ignore_case = preview._load_rules()
+        prefixes = preview._event_wake_prefixes_for_page()
+        reply = preview._find_reply(payload["text"], rules, mode, ignore_case, prefixes)
+        return json_response({"matched": reply is not None, "reply": reply})
+
+    def _event_wake_prefixes_for_page(self):
+        # 页面测试没有会话，使用默认配置的唤醒前缀。
+        try:
+            raw = self.context.get_config().get("wake_prefix")
+        except Exception:
+            raw = None
+        if raw is None:
+            return _DEFAULT_WAKE_PREFIXES
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, (list, tuple, set)):
+            return ()
+        return tuple(sorted({p for p in raw if isinstance(p, str) and p}, key=lambda p: (-len(p), p)))
 
     # ---------- 配置读取 ----------
 

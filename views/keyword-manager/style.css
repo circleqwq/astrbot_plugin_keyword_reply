@@ -1,0 +1,34 @@
+:root { color-scheme: light dark; font-family: system-ui, "Microsoft YaHei", sans-serif; --bg: #f4f6fa; --panel: #fff; --ink: #192338; --muted: #596579; --line: #d8dfea; --accent: #385cc7; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+main { max-width: 960px; margin: auto; padding: 24px 18px 48px; }
+header, .section-head, .actions, .test { display: flex; align-items: center; gap: 10px; }
+header, .section-head { justify-content: space-between; flex-wrap: wrap; }
+h1 { font-size: 30px; margin: 4px 0; }
+h2 { font-size: 19px; margin: 0 0 14px; }
+.section-head h2 { margin: 0; }
+p { margin: 8px 0; }
+.eyebrow { color: var(--accent); font-weight: 650; font-size: 13px; }
+.muted, #count { color: var(--muted); font-size: 13px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-top: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 14px; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+input:not([type=checkbox]), select, textarea { width: 100%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 10px; font: inherit; }
+button { border: 1px solid var(--line); border-radius: 8px; padding: 9px 13px; background: var(--panel); color: var(--ink); font: inherit; cursor: pointer; white-space: nowrap; }
+button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.toggles { display: flex; flex-wrap: wrap; gap: 14px; margin: 16px 0 8px; }
+.toggles label { flex-direction: row; align-items: center; }
+input[type=checkbox] { accent-color: var(--accent); }
+.search { margin: 14px 0; }
+.rule { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0; display: grid; gap: 8px; }
+.rule-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; }
+.rule textarea { min-height: 56px; resize: vertical; }
+#status { padding: 8px 0; color: var(--muted); font-size: 14px; }
+#status.error { color: #c03939; }
+.test input { flex: 1; min-width: 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 8px; padding: 12px; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161b25; --panel: #222a38; --ink: #edf1fa; --muted: #adb9cc; --line: #394559; --accent: #476bd5; }
+}
+@media (max-width: 480px) { section { padding: 14px; } .test { flex-wrap: wrap; } }

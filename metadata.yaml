@@ -27,3 +27,8 @@ support_platforms:
   - satori
   - webchat
 astrbot_version: ">=4.16,<5"
+views:
+  - name: keyword-manager
+    target: plugin_page
+    title: 关键词管理
+    description: 编辑回复规则并测试匹配效果

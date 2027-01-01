@@ -368,6 +368,28 @@ class RuleCacheTests(unittest.TestCase):
         self.assertTrue(any("不是字符串" in item for item in logger.warnings))
 
 
+class PageSettingsTests(unittest.TestCase):
+    def test_settings_roundtrip_and_validation(self):
+        plugin = make_plugin({"rules": ["你好=>你好呀"]})
+        settings = plugin._page_settings()
+        self.assertTrue(plugin._valid_page_settings(settings))
+        self.assertEqual(settings["rules"], ["你好=>你好呀"])
+        for key, value in (("cooldown", -1), ("cooldown", True),
+                           ("match_mode", "unknown"), ("rules", [123]),
+                           ("enabled", "true")):
+            with self.subTest(key=key, value=value):
+                self.assertFalse(plugin._valid_page_settings({**settings, key: value}))
+
+    def test_preview_instance_does_not_register_routes(self):
+        context = DummyContext()
+        context.register_web_api = lambda *args: self.fail("unexpected registration")
+        plugin = plugin_main.KeywordReplyPlugin(
+            context, {"rules": ["你好=>好"]}, register_views=False
+        )
+        rules, mode, ignore_case = plugin._load_rules()
+        self.assertEqual(plugin._find_reply("你好", rules, mode, ignore_case, ()), "好")
+
+
 class CooldownTests(unittest.TestCase):
     def test_cooldown_per_umo_and_sender(self):
         plugin = make_plugin({"rules": ["1=>ok"]})

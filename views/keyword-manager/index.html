@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>关键词管理</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="eyebrow">AstrBot · 关键词回复</p><h1>关键词管理</h1>
+      <p class="muted">编辑自动回复规则，预览匹配结果。</p></div>
+      <div class="actions"><button id="reload">重新加载</button><button class="primary" id="save">保存配置</button></div>
+    </header>
+    <p id="status" role="status" aria-live="polite">正在连接 AstrBot…</p>
+    <section>
+      <h2>回复设置</h2>
+      <div class="grid">
+        <label>匹配方式<select id="match_mode"><option value="exact">完全一致</option><option value="prefix">开头匹配</option><option value="contains">包含匹配</option><option value="regex">正则表达式</option></select></label>
+        <label>回复方式<select id="reply_target"><option value="plain">普通回复</option><option value="quote">引用回复</option><option value="at_sender">@ 发送者</option></select></label>
+        <label>冷却时间（秒）<input id="cooldown" type="number" min="0" step="1"></label>
+      </div>
+      <div class="toggles">
+        <label><input type="checkbox" id="enabled"> 启用插件</label>
+        <label><input type="checkbox" id="ignore_case"> 忽略大小写</label>
+        <label><input type="checkbox" id="stop_propagation"> 命中后停止后续处理</label>
+        <label><input type="checkbox" id="debug_log"> 调试日志</label>
+      </div>
+      <p class="muted">调试日志会记录消息原文。正则请由可信管理员配置，避免灾难性回溯。</p>
+    </section>
+    <section>
+      <div class="section-head"><h2>回复规则 <span id="count"></span></h2><button id="add">添加规则</button></div>
+      <label class="search">搜索规则<input id="search" type="search" placeholder="搜索触发词或回复"></label>
+      <div id="rules"></div>
+      <p class="muted">每条规则使用 触发词=>回复内容。回复中的 \n 表示换行。注释和原有分隔符会保留。</p>
+    </section>
+    <section>
+      <h2>匹配测试</h2>
+      <p class="muted">使用当前编辑内容测试，不发送聊天消息。正则模式不提供在线测试。</p>
+      <div class="test"><input id="sample" placeholder="输入一条测试消息"><button id="preview">测试匹配</button></div>
+      <pre id="result" aria-live="polite">等待测试</pre>
+    </section>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
